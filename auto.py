@@ -195,6 +195,24 @@ class AutoWordDatabase:
                     games_completed INTEGER DEFAULT 0
                 )
             """)
+
+            # Ensure all required columns exist in auto_chats (migration for existing databases)
+            try:
+                cursor.execute("PRAGMA table_info(auto_chats)")
+                columns = [col[1] for col in cursor.fetchall()]
+                if "speed_mode" not in columns:
+                    cursor.execute("ALTER TABLE auto_chats ADD COLUMN speed_mode TEXT DEFAULT '0-3'")
+                if "game_mode" not in columns:
+                    cursor.execute("ALTER TABLE auto_chats ADD COLUMN game_mode TEXT DEFAULT 'new4'")
+                if "is_enabled" not in columns:
+                    cursor.execute("ALTER TABLE auto_chats ADD COLUMN is_enabled INTEGER DEFAULT 0")
+                if "words_solved" not in columns:
+                    cursor.execute("ALTER TABLE auto_chats ADD COLUMN words_solved INTEGER DEFAULT 0")
+                if "games_completed" not in columns:
+                    cursor.execute("ALTER TABLE auto_chats ADD COLUMN games_completed INTEGER DEFAULT 0")
+            except Exception as e:
+                logger.warning(f"Database migration check note: {e}")
+
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS stats (
                     id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -620,6 +638,28 @@ async def setup_userbot_cache(client: Client):
 async def init_userbot():
     global userbot
     acc = db.get_account()
+    if not acc or not acc.get("session_string"):
+        env_session = os.getenv("SESSION_STRING") or os.getenv("USER_SESSION")
+        if env_session:
+            logger.info("Found session string in environment variables. Loading and saving into database...")
+            try:
+                temp_client = Client(
+                    f"temp_init_{int(time.time())}",
+                    api_id=API_ID,
+                    api_hash=API_HASH,
+                    session_string=env_session.strip(),
+                    in_memory=True
+                )
+                await temp_client.start()
+                me = await temp_client.get_me()
+                acc_name = f"{me.first_name} {me.last_name or ''}".strip()
+                db.add_account(me.id, acc_name, me.username or "", me.phone_number or "", env_session.strip())
+                await temp_client.stop()
+                acc = db.get_account()
+                logger.info(f"✅ Session string from environment saved to database for account: {acc_name} (ID: {me.id})")
+            except Exception as e:
+                logger.error(f"Failed to load environment session string into database: {e}")
+
     if acc and acc.get("session_string"):
         try:
             userbot = Client(
