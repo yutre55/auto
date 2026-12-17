@@ -788,6 +788,7 @@ def register_word_seek_handler(client: Client):
 
 active_game_loops: Dict[int, asyncio.Task] = {}
 used_words_per_chat: Dict[int, Set[str]] = {}
+game_state_per_chat: Dict[int, str] = {}  # chat_id -> "ACTIVE" | "ENDED" | "STUCK" | "WAITING"
 
 async def process_word_seek_response(client: Client, chat_id: int, text: str):
     chat_info = db.get_chat(chat_id)
@@ -805,11 +806,13 @@ async def process_word_seek_response(client: Client, chat_id: int, text: str):
         "already a game", "use /end", "end the current game", "already in progress"
     ]):
         logger.info(f"⚠️ Game already in progress in chat {chat_id}! Resetting with /end...")
+        game_state_per_chat[chat_id] = "STUCK"
         used_words_per_chat[chat_id] = set()
         try:
             await client.send_message(chat_id, "/end")
             await asyncio.sleep(1.0)
             await client.send_message(chat_id, f"/{game_mode}")
+            game_state_per_chat[chat_id] = "WAITING"
             logger.info(f"🔄 Reset and sent `/{game_mode}` to chat {chat_id}")
         except Exception as e:
             logger.error(f"Failed to reset game in {chat_id}: {e}")
@@ -823,22 +826,25 @@ async def process_word_seek_response(client: Client, chat_id: int, text: str):
         "start with /new4", "start with /new5", "start with /new"
     ]):
         db.increment_stats(chat_id, solved_word=True, completed_game=True)
-        logger.info(f"🏆 Game ended in {chat_id}! Resetting used words and restarting /{game_mode}...")
+        logger.info(f"🏆 Game ended in {chat_id}! Resetting state and restarting /{game_mode}...")
+        game_state_per_chat[chat_id] = "ENDED"
         used_words_per_chat[chat_id] = set()
         try:
             await asyncio.sleep(1.0)
             await client.send_message(chat_id, f"/{game_mode}")
+            game_state_per_chat[chat_id] = "WAITING"
             logger.info(f"🔄 Auto-restarted `/{game_mode}` in chat {chat_id}")
         except Exception as e:
             logger.error(f"Failed to start new game in {chat_id}: {e}")
         return
 
-    # 3. Game Started -> Reset used words set for fresh game round
+    # 3. Game Started -> Set ACTIVE state and reset used words set for fresh game round
     if any(kw in text_lower for kw in [
-        "game started!", "guess the 4-letter word", "guess the 5-letter word"
+        "game started!", "guess the 4-letter word", "guess the 5-letter word", "4-letter mode", "5-letter mode"
     ]):
+        game_state_per_chat[chat_id] = "ACTIVE"
         used_words_per_chat[chat_id] = set()
-        logger.info(f"🎮 New game started in {chat_id}! Initialized fresh word set.")
+        logger.info(f"🎮 Game ACTIVE state set in {chat_id}! Ready for continuous word guessing.")
 
 def get_speed_delay(speed_mode: str = "0-3") -> float:
     if speed_mode == "0-1":
@@ -865,23 +871,39 @@ async def run_game_loop_for_chat(client: Client, chat_id: int):
             word_len = 5 if game_mode == "new5" else 4
             word_pool = WORDS_5 if word_len == 5 else WORDS_4
 
+            state = game_state_per_chat.get(chat_id, "ENDED")
+
+            # ONLY guess words if state is explicitly ACTIVE!
+            if state != "ACTIVE":
+                if state == "ENDED":
+                    game_state_per_chat[chat_id] = "WAITING"
+                    try:
+                        await client.send_message(chat_id, f"/{game_mode}")
+                        logger.info(f"🔄 Loop sent `/{game_mode}` to start game in {chat_id}")
+                    except Exception:
+                        pass
+                await asyncio.sleep(0.8)
+                continue
+
             if chat_id not in used_words_per_chat:
                 used_words_per_chat[chat_id] = set()
 
             used_set = used_words_per_chat[chat_id]
 
-            # If 30 words are completed in this game, reset & start next game round
+            # If 30 words are completed in this game, set state to ENDED & restart
             if len(used_set) >= 30 or len(used_set) >= len(word_pool):
                 db.increment_stats(chat_id, solved_word=True, completed_game=True)
                 logger.info(f"🏆 Completed 30 words in chat {chat_id}! Resetting & starting new `/{game_mode}` game...")
                 used_set.clear()
-                await asyncio.sleep(1.5)
+                game_state_per_chat[chat_id] = "ENDED"
+                await asyncio.sleep(1.0)
                 try:
                     await client.send_message(chat_id, f"/{game_mode}")
+                    game_state_per_chat[chat_id] = "WAITING"
                     logger.info(f"🔄 Sent `/{game_mode}` to start next game in {chat_id}")
                 except Exception as e:
                     logger.error(f"Error sending restart command in {chat_id}: {e}")
-                await asyncio.sleep(2.0)
+                await asyncio.sleep(1.5)
                 continue
 
             available_words = [w for w in word_pool if w.capitalize() not in used_set]
