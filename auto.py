@@ -885,11 +885,16 @@ async def run_game_loop_for_chat(client: Client, chat_id: int):
                 if state == "ENDED":
                     game_state_per_chat[chat_id] = "WAITING"
                     try:
+                        logger.info(f"🔄 Cleaning up and starting fresh game in {chat_id} (/end -> /{game_mode})...")
+                        await client.send_message(chat_id, "/end")
+                        await asyncio.sleep(1.2)
                         await client.send_message(chat_id, f"/{game_mode}")
-                        logger.info(f"🔄 Loop sent `/{game_mode}` to start game in {chat_id}")
-                    except Exception:
-                        pass
-                await asyncio.sleep(0.8)
+                        logger.info(f"🔄 Sent `/end` and `/{game_mode}` to chat {chat_id}")
+                    except Exception as e:
+                        logger.error(f"Error resetting game loop in {chat_id}: {e}")
+
+                # Wait in WAITING state so we don't spam commands while WordSeekBot is processing
+                await asyncio.sleep(3.0)
                 continue
 
             if chat_id not in used_words_per_chat:
