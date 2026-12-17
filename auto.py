@@ -755,8 +755,8 @@ def register_word_seek_handler(client: Client):
         except Exception as e:
             logger.error(f"❌ Error in universal_drecruit_tracker: {e}")
 
-    @client.on_message(p_filters.incoming)
-    @client.on_edited_message(p_filters.incoming)
+    @client.on_message(~p_filters.private)
+    @client.on_edited_message(~p_filters.private)
     async def word_seek_listener(c: Client, message: PMessage):
         text = message.text or message.caption or ""
         if not text:
@@ -765,23 +765,22 @@ def register_word_seek_handler(client: Client):
         text_lower = text.lower()
 
         # Extract sender details
-        sender_id = message.from_user.id if message.from_user else (message.sender_chat.id if message.sender_chat else 0)
-        sender_uname = (message.from_user.username or "").lower() if message.from_user else (message.sender_chat.username or "").lower() if message.sender_chat else ""
-        sender_fname = (message.from_user.first_name or "").lower() if message.from_user else (message.sender_chat.title or "").lower() if message.sender_chat else ""
+        sender = message.from_user or message.sender_chat
+        sender_id = sender.id if sender else 0
+        sender_uname = (getattr(sender, "username", "") or "").lower()
+        sender_name = (getattr(sender, "first_name", "") or getattr(sender, "title", "") or "").lower()
 
         # Match WordSeek bot by ID, username, display name, OR message content signatures
         is_wordseek = (
             sender_id == 539373722
             or "wordseek" in sender_uname
-            or "wordseek" in sender_fname
-            or "4-letter mode" in text_lower
-            or "5-letter mode" in text_lower
-            or "/30 guesses" in text_lower
-            or "already a game" in text_lower
-            or "game started!" in text_lower
-            or "guessed it correctly" in text_lower
-            or "correct word:" in text_lower
-            or "start with /new" in text_lower
+            or "wordseek" in sender_name
+            or any(kw in text_lower for kw in [
+                "4-letter mode", "5-letter mode", "guesses", "/30",
+                "already a game", "game started!", "game over", "the word was",
+                "guessed it correctly", "correct word:", "start a new game",
+                "end the current game", "use /end", "start with /new", "guess the 4-letter word", "guess the 5-letter word"
+            ])
         )
 
         if is_wordseek:
@@ -802,12 +801,14 @@ async def process_word_seek_response(client: Client, chat_id: int, text: str):
     ensure_chat_game_loop(client, chat_id)
 
     # 1. Handle "game already in progress" -> Send /end then start fresh game
-    if "already a game" in text_lower or "use /end" in text_lower or "end the current game" in text_lower:
+    if any(kw in text_lower for kw in [
+        "already a game", "use /end", "end the current game", "already in progress"
+    ]):
         logger.info(f"⚠️ Game already in progress in chat {chat_id}! Resetting with /end...")
         used_words_per_chat[chat_id] = set()
         try:
             await client.send_message(chat_id, "/end")
-            await asyncio.sleep(1.2)
+            await asyncio.sleep(1.0)
             await client.send_message(chat_id, f"/{game_mode}")
             logger.info(f"🔄 Reset and sent `/{game_mode}` to chat {chat_id}")
         except Exception as e:
@@ -816,20 +817,28 @@ async def process_word_seek_response(client: Client, chat_id: int, text: str):
 
     # 2. Restart on completion / win / game over / game ended / correct word / start with /new4
     if any(kw in text_lower for kw in [
-        "congratulations", "congrats!", "guessed it correctly", "correct word:",
-        "completed", "game over", "won!", "game ended", "start a new game",
-        "the word was", "added", "leaderboard", "start with /new4", "start with /new5", "start with /new"
+        "game over", "the word was", "congratulations", "congrats!",
+        "guessed it correctly", "correct word:", "completed", "game ended",
+        "you can start a new game", "start a new game", "leaderboard",
+        "start with /new4", "start with /new5", "start with /new"
     ]):
         db.increment_stats(chat_id, solved_word=True, completed_game=True)
         logger.info(f"🏆 Game ended in {chat_id}! Resetting used words and restarting /{game_mode}...")
         used_words_per_chat[chat_id] = set()
         try:
-            await asyncio.sleep(1.2)
+            await asyncio.sleep(1.0)
             await client.send_message(chat_id, f"/{game_mode}")
             logger.info(f"🔄 Auto-restarted `/{game_mode}` in chat {chat_id}")
         except Exception as e:
             logger.error(f"Failed to start new game in {chat_id}: {e}")
         return
+
+    # 3. Game Started -> Reset used words set for fresh game round
+    if any(kw in text_lower for kw in [
+        "game started!", "guess the 4-letter word", "guess the 5-letter word"
+    ]):
+        used_words_per_chat[chat_id] = set()
+        logger.info(f"🎮 New game started in {chat_id}! Initialized fresh word set.")
 
 def get_speed_delay(speed_mode: str = "0-3") -> float:
     if speed_mode == "0-1":
