@@ -914,129 +914,136 @@ async def handle_private_states(update: Update, context: ContextTypes.DEFAULT_TY
     user_id = user.id
     text = (update.message.text or "").strip()
     state = user_states.get(user_id)
+
+    logger.info(f"📩 Private message from user {user_id} ('{text}'), Current State: {state}")
+
     if not state:
         return
 
     step = state.get("step")
 
-    if step == "waiting_phone":
-        phone = text
-        status_msg = await update.message.reply_text("🔄 Requesting verification code from Telegram...")
-        try:
-            temp_client = Client(
-                f"temp_login_{user_id}",
-                api_id=API_ID,
-                api_hash=API_HASH,
-                in_memory=True
-            )
-            await temp_client.connect()
-            sent_code = await temp_client.send_code(phone)
-
-            user_states[user_id] = {
-                "step": "waiting_code",
-                "phone": phone,
-                "client": temp_client,
-                "phone_code_hash": sent_code.phone_code_hash
-            }
-            await status_msg.edit_text(
-                "✅ **Verification Code Sent!**\n\n"
-                "Kripya OTP Code send karein:",
-                parse_mode='Markdown'
-            )
-        except Exception as e:
-            await status_msg.edit_text(f"❌ Failed to send code: `{e}`")
-            user_states.pop(user_id, None)
-
-    elif step == "waiting_code":
-        code = text.replace(" ", "")
-        phone = state.get("phone")
-        temp_client = state.get("client")
-        phone_code_hash = state.get("phone_code_hash")
-        status_msg = await update.message.reply_text("🔄 Signing in...")
-
-        try:
-            await temp_client.sign_in(phone, phone_code_hash, code)
-            me = await temp_client.get_me()
-            session_str = await temp_client.export_session_string()
-            await temp_client.disconnect()
-
-            acc_name = f"{me.first_name} {me.last_name or ''}".strip()
-            db.add_account(me.id, acc_name, me.username or "", me.phone_number or "", session_str)
-            user_states.pop(user_id, None)
-
-            userbot = Client(
-                "wordseek_userbot_session",
-                api_id=API_ID,
-                api_hash=API_HASH,
-                session_string=session_str,
-                in_memory=True
-            )
-            await userbot.start()
-            await setup_userbot_cache(userbot)
-            register_word_seek_handler(userbot)
-
-            await status_msg.edit_text(
-                f"✅ **Telegram Account Linked Successfully!** 🎉\n\n"
-                f"• **Name:** `{acc_name}`",
-                parse_mode='Markdown'
-            )
-        except SessionPasswordNeeded:
-            user_states[user_id]["step"] = "waiting_password"
-            await status_msg.edit_text(
-                "🔒 **Two-Step Verification (2FA) Required!**\n\n"
-                "Kripya apna **Cloud Password** send karein:",
-                parse_mode='Markdown'
-            )
-        except Exception as e:
+    try:
+        if step == "waiting_phone":
+            phone = text
+            status_msg = await update.message.reply_text("🔄 Requesting verification code from Telegram...")
             try:
-                await temp_client.disconnect()
-            except Exception:
-                pass
-            await status_msg.edit_text(f"❌ Sign in failed: `{e}`")
-            user_states.pop(user_id, None)
+                temp_client = Client(
+                    f"temp_login_{user_id}",
+                    api_id=API_ID,
+                    api_hash=API_HASH,
+                    in_memory=True
+                )
+                await temp_client.connect()
+                sent_code = await temp_client.send_code(phone)
 
-    elif step == "waiting_password":
-        password = text
-        temp_client = state.get("client")
-        status_msg = await update.message.reply_text("🔄 Verifying 2FA password...")
+                user_states[user_id] = {
+                    "step": "waiting_code",
+                    "phone": phone,
+                    "client": temp_client,
+                    "phone_code_hash": sent_code.phone_code_hash
+                }
+                await status_msg.edit_text(
+                    "✅ **Verification Code Sent!**\n\n"
+                    "Kripya OTP Code send karein:",
+                    parse_mode='Markdown'
+                )
+            except Exception as e:
+                await status_msg.edit_text(f"❌ Failed to send code: `{e}`")
+                user_states.pop(user_id, None)
 
-        try:
-            await temp_client.check_password(password)
-            me = await temp_client.get_me()
-            session_str = await temp_client.export_session_string()
-            await temp_client.disconnect()
+        elif step == "waiting_code":
+            code = text.replace(" ", "")
+            phone = state.get("phone")
+            temp_client = state.get("client")
+            phone_code_hash = state.get("phone_code_hash")
+            status_msg = await update.message.reply_text("🔄 Signing in...")
 
-            acc_name = f"{me.first_name} {me.last_name or ''}".strip()
-            db.add_account(me.id, acc_name, me.username or "", me.phone_number or "", session_str)
-            user_states.pop(user_id, None)
-
-            userbot = Client(
-                "wordseek_userbot_session",
-                api_id=API_ID,
-                api_hash=API_HASH,
-                session_string=session_str,
-                in_memory=True
-            )
-            await userbot.start()
-            await setup_userbot_cache(userbot)
-            register_word_seek_handler(userbot)
-
-            await status_msg.edit_text(
-                f"✅ **Telegram Account Linked Successfully (2FA Verified)!** 🎉\n\n"
-                f"• **Name:** `{acc_name}`",
-                parse_mode='Markdown'
-            )
-        except Exception as e:
             try:
+                await temp_client.sign_in(phone, phone_code_hash, code)
+                me = await temp_client.get_me()
+                session_str = await temp_client.export_session_string()
                 await temp_client.disconnect()
-            except Exception:
-                pass
-            await status_msg.edit_text(f"❌ Password verification failed: `{e}`")
-            user_states.pop(user_id, None)
 
-    elif step == "selecting_chat":
-        try:
-            choice = int(text)
+                acc_name = f"{me.first_name} {me.last_name or ''}".strip()
+                db.add_account(me.id, acc_name, me.username or "", me.phone_number or "", session_str)
+                user_states.pop(user_id, None)
+
+                userbot = Client(
+                    "wordseek_userbot_session",
+                    api_id=API_ID,
+                    api_hash=API_HASH,
+                    session_string=session_str,
+                    in_memory=True
+                )
+                await userbot.start()
+                await setup_userbot_cache(userbot)
+                register_word_seek_handler(userbot)
+
+                await status_msg.edit_text(
+                    f"✅ **Telegram Account Linked Successfully!** 🎉\n\n"
+                    f"• **Name:** `{acc_name}`",
+                    parse_mode='Markdown'
+                )
+            except SessionPasswordNeeded:
+                user_states[user_id]["step"] = "waiting_password"
+                await status_msg.edit_text(
+                    "🔒 **Two-Step Verification (2FA) Required!**\n\n"
+                    "Kripya apna **Cloud Password** send karein:",
+                    parse_mode='Markdown'
+                )
+            except Exception as e:
+                try:
+                    await temp_client.disconnect()
+                except Exception:
+                    pass
+                await status_msg.edit_text(f"❌ Sign in failed: `{e}`")
+                user_states.pop(user_id, None)
+
+        elif step == "waiting_password":
+            password = text
+            temp_client = state.get("client")
+            status_msg = await update.message.reply_text("🔄 Verifying 2FA password...")
+
+            try:
+                await temp_client.check_password(password)
+                me = await temp_client.get_me()
+                session_str = await temp_client.export_session_string()
+                await temp_client.disconnect()
+
+                acc_name = f"{me.first_name} {me.last_name or ''}".strip()
+                db.add_account(me.id, acc_name, me.username or "", me.phone_number or "", session_str)
+                user_states.pop(user_id, None)
+
+                userbot = Client(
+                    "wordseek_userbot_session",
+                    api_id=API_ID,
+                    api_hash=API_HASH,
+                    session_string=session_str,
+                    in_memory=True
+                )
+                await userbot.start()
+                await setup_userbot_cache(userbot)
+                register_word_seek_handler(userbot)
+
+                await status_msg.edit_text(
+                    f"✅ **Telegram Account Linked Successfully (2FA Verified)!** 🎉\n\n"
+                    f"• **Name:** `{acc_name}`",
+                    parse_mode='Markdown'
+                )
+            except Exception as e:
+                try:
+                    await temp_client.disconnect()
+                except Exception:
+                    pass
+                await status_msg.edit_text(f"❌ Password verification failed: `{e}`")
+                user_states.pop(user_id, None)
+
+        elif step == "selecting_chat":
+            num_match = re.search(r'\d+', text)
+            if not num_match:
+                await update.message.reply_text("⚠️ Kripya valid number send karein (e.g. `1`).")
+                return
+            choice = int(num_match.group(0))
             groups = state.get("groups", [])
             if choice < 1 or choice > len(groups):
                 await update.message.reply_text("⚠️ Invalid number! Kripya list mein diya gaya sahi number send karein.")
@@ -1072,160 +1079,173 @@ async def handle_private_states(update: Update, context: ContextTypes.DEFAULT_TY
                     "👉 *Send `1`, `2`, `3`, or `4`:*",
                     parse_mode='Markdown'
                 )
-        except ValueError:
-            await update.message.reply_text("⚠️ Kripya valid number send karein.")
 
-    elif step == "selecting_autoplay_speed":
-        chat_id = state.get("chat_id")
-        chat_title = state.get("chat_title")
-        val = text.strip().lower()
-        if val in ["1", "0-1", "fast"]:
-            spd = "0-1"
-        elif val in ["2", "0-2"]:
-            spd = "0-2"
-        elif val in ["3", "0-3"]:
-            spd = "0-3"
-        elif val in ["4", "0-5", "slow"]:
-            spd = "0-5"
-        else:
-            spd = "0-3"
+        elif step == "selecting_autoplay_speed":
+            chat_id = state.get("chat_id")
+            chat_title = state.get("chat_title")
+            val = text.strip().lower()
 
-        db.set_chat_speed(chat_id, spd, chat_title)
+            num_match = re.search(r'\b([1-4])\b', val)
+            num_str = num_match.group(1) if num_match else val
 
-        user_states[user_id] = {
-            "step": "selecting_autoplay_mode",
-            "chat_id": chat_id,
-            "chat_title": chat_title,
-            "speed_mode": spd
-        }
-        await update.message.reply_text(
-            f"⚡ **Speed Set:** `{spd}s`\n\n"
-            "Select Game Mode (Word Length):\n"
-            "1. `/new4` (4-Letter Words)\n"
-            "2. `/new5` (5-Letter Words)\n\n"
-            "👉 *Send `4` or `5`:*",
-            parse_mode='Markdown'
-        )
+            if num_str == "1" or val in ["1", "0-1", "fast"] or "1" in val:
+                spd = "0-1"
+            elif num_str == "2" or val in ["2", "0-2"] or "2" in val:
+                spd = "0-2"
+            elif num_str == "3" or val in ["3", "0-3"] or "3" in val:
+                spd = "0-3"
+            elif num_str == "4" or val in ["4", "0-5", "slow", "5"] or "4" in val or "5" in val:
+                spd = "0-5"
+            else:
+                spd = "0-3"
 
-    elif step == "selecting_autoplay_mode":
-        chat_id = state.get("chat_id")
-        chat_title = state.get("chat_title")
-        spd = state.get("speed_mode", "0-3")
-        val = text.strip()
-        if val in ["4", "new4", "1"]:
-            mode = "new4"
-        elif val in ["5", "new5", "2"]:
-            mode = "new5"
-        else:
-            mode = "new4"
+            logger.info(f"⚡ Speed selected for chat {chat_id}: '{val}' -> {spd}s")
 
-        db.set_chat_speed(chat_id, spd, chat_title)
-        db.set_chat_enabled(chat_id, chat_title, mode, 1)
-        user_states.pop(user_id, None)
-
-        await update.message.reply_text(
-            f"✅ **Auto-Play Enabled Successfully!** 🎉\n\n"
-            f"• **Group:** `{chat_title}`\n"
-            f"• **Speed:** `{spd}s`\n"
-            f"• **Game Mode:** `/{mode}`",
-            parse_mode='Markdown'
-        )
-
-        if userbot and userbot.is_connected:
-            ensure_chat_game_loop(userbot, chat_id)
-            try:
-                await userbot.send_message(chat_id, "/end")
-                await asyncio.sleep(1.0)
-                await userbot.send_message(chat_id, f"/{mode}")
-                logger.info(f"🚀 Started game `/{mode}` in chat {chat_title} ({chat_id}) with speed {spd}s")
-            except Exception as e:
-                logger.error(f"Failed to start game in {chat_id}: {e}")
-
-    elif step == "waiting_getst_phone":
-        phone = text
-        status_msg = await update.message.reply_text("🔄 Requesting verification code...")
-        try:
-            temp_client = Client(
-                f"temp_getst_{user_id}_{int(time.time())}",
-                api_id=API_ID,
-                api_hash=API_HASH,
-                in_memory=True
-            )
-            await temp_client.connect()
-            sent_code = await temp_client.send_code(phone)
+            db.set_chat_speed(chat_id, spd, chat_title)
 
             user_states[user_id] = {
-                "step": "waiting_getst_code",
-                "phone": phone,
-                "client": temp_client,
-                "phone_code_hash": sent_code.phone_code_hash
+                "step": "selecting_autoplay_mode",
+                "chat_id": chat_id,
+                "chat_title": chat_title,
+                "speed_mode": spd
             }
-            await status_msg.edit_text(
-                "✅ **Verification Code Sent!** Send OTP:",
+            await update.message.reply_text(
+                f"⚡ **Speed Set:** `{spd}s`\n\n"
+                "Select Game Mode (Word Length):\n"
+                "1. `/new4` (4-Letter Words)\n"
+                "2. `/new5` (5-Letter Words)\n\n"
+                "👉 *Send `1` or `2` (or `4` or `5`):*",
                 parse_mode='Markdown'
             )
-        except Exception as e:
-            await status_msg.edit_text(f"❌ Failed: `{e}`")
+
+        elif step == "selecting_autoplay_mode":
+            chat_id = state.get("chat_id")
+            chat_title = state.get("chat_title")
+            spd = state.get("speed_mode", "0-3")
+            val = text.strip().lower()
+
+            num_match = re.search(r'\b([1245])\b', val)
+            num_str = num_match.group(1) if num_match else val
+
+            if num_str in ["1", "4"] or "4" in val or "new4" in val:
+                mode = "new4"
+            elif num_str in ["2", "5"] or "5" in val or "new5" in val:
+                mode = "new5"
+            else:
+                mode = "new4"
+
+            logger.info(f"🎮 Mode selected for chat {chat_id}: '{val}' -> /{mode}")
+
+            db.set_chat_speed(chat_id, spd, chat_title)
+            db.set_chat_enabled(chat_id, chat_title, mode, 1)
             user_states.pop(user_id, None)
 
-    elif step == "waiting_getst_code":
-        code = text.replace(" ", "")
-        phone = state.get("phone")
-        temp_client = state.get("client")
-        phone_code_hash = state.get("phone_code_hash")
-        status_msg = await update.message.reply_text("🔄 Signing in...")
-
-        try:
-            await temp_client.sign_in(phone, phone_code_hash, code)
-            me = await temp_client.get_me()
-            session_str = await temp_client.export_session_string()
-            await temp_client.disconnect()
-            user_states.pop(user_id, None)
-
-            await status_msg.edit_text(
-                f"✅ **Session String Generated Successfully!** 🎉\n\n"
-                f"🔑 **Session String:**\n`{session_str}`",
+            await update.message.reply_text(
+                f"✅ **Auto-Play Enabled Successfully!** 🎉\n\n"
+                f"• **Group:** `{chat_title}`\n"
+                f"• **Speed:** `{spd}s`\n"
+                f"• **Game Mode:** `/{mode}`",
                 parse_mode='Markdown'
             )
-        except SessionPasswordNeeded:
-            user_states[user_id]["step"] = "waiting_getst_password"
-            await status_msg.edit_text("🔒 **Enter 2FA Cloud Password:**", parse_mode='Markdown')
-        except Exception as e:
+
+            if userbot and userbot.is_connected:
+                ensure_chat_game_loop(userbot, chat_id)
+                try:
+                    await userbot.send_message(chat_id, "/end")
+                    await asyncio.sleep(1.0)
+                    await userbot.send_message(chat_id, f"/{mode}")
+                    logger.info(f"🚀 Started game `/{mode}` in chat {chat_title} ({chat_id}) with speed {spd}s")
+                except Exception as e:
+                    logger.error(f"Failed to start game in {chat_id}: {e}")
+
+        elif step == "waiting_getst_phone":
+            phone = text
+            status_msg = await update.message.reply_text("🔄 Requesting verification code...")
             try:
-                await temp_client.disconnect()
-            except Exception:
-                pass
-            await status_msg.edit_text(f"❌ Failed: `{e}`")
-            user_states.pop(user_id, None)
+                temp_client = Client(
+                    f"temp_getst_{user_id}_{int(time.time())}",
+                    api_id=API_ID,
+                    api_hash=API_HASH,
+                    in_memory=True
+                )
+                await temp_client.connect()
+                sent_code = await temp_client.send_code(phone)
 
-    elif step == "waiting_getst_password":
-        password = text
-        temp_client = state.get("client")
-        status_msg = await update.message.reply_text("🔄 Verifying 2FA...")
+                user_states[user_id] = {
+                    "step": "waiting_getst_code",
+                    "phone": phone,
+                    "client": temp_client,
+                    "phone_code_hash": sent_code.phone_code_hash
+                }
+                await status_msg.edit_text(
+                    "✅ **Verification Code Sent!** Send OTP:",
+                    parse_mode='Markdown'
+                )
+            except Exception as e:
+                await status_msg.edit_text(f"❌ Failed: `{e}`")
+                user_states.pop(user_id, None)
 
-        try:
-            await temp_client.check_password(password)
-            me = await temp_client.get_me()
-            session_str = await temp_client.export_session_string()
-            await temp_client.disconnect()
-            user_states.pop(user_id, None)
+        elif step == "waiting_getst_code":
+            code = text.replace(" ", "")
+            phone = state.get("phone")
+            temp_client = state.get("client")
+            phone_code_hash = state.get("phone_code_hash")
+            status_msg = await update.message.reply_text("🔄 Signing in...")
 
-            await status_msg.edit_text(
-                f"✅ **Session String Generated Successfully!** 🎉\n\n"
-                f"🔑 **Session String:**\n`{session_str}`",
-                parse_mode='Markdown'
-            )
-        except Exception as e:
             try:
+                await temp_client.sign_in(phone, phone_code_hash, code)
+                me = await temp_client.get_me()
+                session_str = await temp_client.export_session_string()
                 await temp_client.disconnect()
-            except Exception:
-                pass
-            await status_msg.edit_text(f"❌ Failed: `{e}`")
-            user_states.pop(user_id, None)
+                user_states.pop(user_id, None)
 
-    elif step == "disabling_chat":
-        try:
-            choice = int(text)
+                await status_msg.edit_text(
+                    f"✅ **Session String Generated Successfully!** 🎉\n\n"
+                    f"🔑 **Session String:**\n`{session_str}`",
+                    parse_mode='Markdown'
+                )
+            except SessionPasswordNeeded:
+                user_states[user_id]["step"] = "waiting_getst_password"
+                await status_msg.edit_text("🔒 **Enter 2FA Cloud Password:**", parse_mode='Markdown')
+            except Exception as e:
+                try:
+                    await temp_client.disconnect()
+                except Exception:
+                    pass
+                await status_msg.edit_text(f"❌ Failed: `{e}`")
+                user_states.pop(user_id, None)
+
+        elif step == "waiting_getst_password":
+            password = text
+            temp_client = state.get("client")
+            status_msg = await update.message.reply_text("🔄 Verifying 2FA...")
+
+            try:
+                await temp_client.check_password(password)
+                me = await temp_client.get_me()
+                session_str = await temp_client.export_session_string()
+                await temp_client.disconnect()
+                user_states.pop(user_id, None)
+
+                await status_msg.edit_text(
+                    f"✅ **Session String Generated Successfully!** 🎉\n\n"
+                    f"🔑 **Session String:**\n`{session_str}`",
+                    parse_mode='Markdown'
+                )
+            except Exception as e:
+                try:
+                    await temp_client.disconnect()
+                except Exception:
+                    pass
+                await status_msg.edit_text(f"❌ Failed: `{e}`")
+                user_states.pop(user_id, None)
+
+        elif step == "disabling_chat":
+            num_match = re.search(r'\d+', text)
+            if not num_match:
+                await update.message.reply_text("⚠️ Wahan koi autoplay nahi chal raha ha!")
+                return
+            choice = int(num_match.group(0))
             chats = state.get("enabled_chats", [])
             if choice < 1 or choice > len(chats):
                 await update.message.reply_text("⚠️ Wahan koi autoplay nahi chal raha ha!")
@@ -1242,8 +1262,18 @@ async def handle_private_states(update: Update, context: ContextTypes.DEFAULT_TY
                 f"• **Group:** `{chat_title}`",
                 parse_mode='Markdown'
             )
-        except ValueError:
-            await update.message.reply_text("⚠️ Wahan koi autoplay nahi chal raha ha!")
+
+    except Exception as e:
+        logger.error(f"❌ Exception in handle_private_states (step: {step}): {e}", exc_info=True)
+        user_states.pop(user_id, None)
+        try:
+            await update.message.reply_text(
+                f"❌ **An error occurred in wizard:** `{e}`\n\n"
+                "Please start over using `/autoplay`.",
+                parse_mode='Markdown'
+            )
+        except Exception:
+            pass
 
 async def main():
     global telegram_app
