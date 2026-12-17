@@ -7,10 +7,9 @@ Features:
 3. Automated gameplay for /new4 and /new5 word guessing games with @WordSeekBot.
 4. Automatically ends existing game (/end) and starts new game (/new4 or /new5) when needed.
 5. Completes words per game and automatically restarts.
-6. Per-group chat toggle controls for Auto-Play via `/autoplay on/off` and `/mode 4/5`.
+6. Unified `/autoplay` wizard: Group Selection -> Speed Selection -> Word Length Mode Selection (4 or 5 letters).
 7. Stops autoplay on manual messages or Epic/Legendary/Mythic/Celestial/Eternal/Primordial card drops, sending DM notifications to owner.
-8. Speed wizard instantly updates speed in the selected group.
-9. Stats tracking (words solved, games completed).
+8. Stats tracking (words solved, games completed).
 """
 
 import os
@@ -668,9 +667,8 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "• `/addacc` - Interactively login with Phone & OTP.\n"
         "• `/addsession <string>` - Link account using Pyrogram Session String.\n"
         "• `/getst` - Generate Pyrogram Session String.\n"
-        "• `/autoplay` - Enable/Disable Auto-Play in GCs.\n"
+        "• `/autoplay` - Enable/Disable Auto-Play in GCs (Group -> Speed -> Word Length wizard).\n"
         "• `/autoplay off` - Turn off Auto-Play.\n"
-        "• `/speed` - Customize word guess interval speed (`0-1s`, `0-3s`, `0-5s`).\n"
         "• `/mode 4` / `/mode 5` - Set WordSeek game mode (4 or 5-letter words).\n"
         "• `/chats` or `/groups` - View joined group chats.\n"
         "• `/cancel` - Cancel active wizard.\n"
@@ -862,50 +860,6 @@ async def cmd_mode(update: Update, context: ContextTypes.DEFAULT_TYPE):
     enabled = chat_info.get("is_enabled", 1) if chat_info else 1
     db.set_chat_enabled(chat_id, chat_title, mode, enabled)
     await update.message.reply_text(f"✅ WordSeekBot Game Mode set to `/{mode}` (`{val}-letter words`)!", parse_mode='Markdown')
-
-async def cmd_speed(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    user = update.effective_user
-    if OWNER_ID != 0 and user.id != OWNER_ID:
-        return
-    if update.message.chat.type != 'private':
-        await update.message.reply_text("⚠️ Kripya `/speed` command bot ke **Private Chat** mein use karein.")
-        return
-
-    if not userbot or not userbot.is_connected:
-        await update.message.reply_text("🔴 Userbot connected nahi hai! Pehle account link karein.")
-        return
-
-    status_msg = await update.message.reply_text("🔄 Fetching joined group chats...")
-    groups = []
-    try:
-        async for dialog in userbot.get_dialogs():
-            if dialog.chat.type in [enums.ChatType.GROUP, enums.ChatType.SUPERGROUP]:
-                c_info = db.get_chat_raw(dialog.chat.id)
-                spd = c_info.get("speed_mode", "0-3") if c_info else "0-3"
-                is_on = bool(c_info and c_info.get("is_enabled"))
-                groups.append({
-                    "id": dialog.chat.id,
-                    "title": dialog.chat.title,
-                    "is_on": is_on,
-                    "speed_mode": spd
-                })
-    except Exception as e:
-        await status_msg.edit_text(f"❌ Failed to fetch chats: `{e}`")
-        return
-
-    if not groups:
-        await status_msg.edit_text("⚠️ Userbot kisi bhi Group Chat mein joined nahi hai!")
-        return
-
-    user_states[user.id] = {"step": "selecting_speed_chat", "groups": groups}
-
-    lines = [f"⚡ **WordSeek Auto-Play Speed Wizard:**\n"]
-    for idx, g in enumerate(groups, 1):
-        status_text = f"🟢 ON ({g['speed_mode']}s)" if g["is_on"] else f"🔴 OFF ({g['speed_mode']}s)"
-        lines.append(f"{idx}. **{escape_html(g['title'])}** - `{status_text}`")
-    lines.append("\n👉 *Kripya speed change karne ke liye Group ka **Number** send karein:*")
-
-    await status_msg.edit_text("\n".join(lines), parse_mode='Markdown')
 
 async def cmd_stats(update: Update, context: ContextTypes.DEFAULT_TYPE):
     stats = db.get_stats()
@@ -1104,90 +1058,26 @@ async def handle_private_states(update: Update, context: ContextTypes.DEFAULT_TY
                 )
             else:
                 user_states[user_id] = {
-                    "step": "selecting_mode",
+                    "step": "selecting_autoplay_speed",
                     "chat_id": chat_id,
                     "chat_title": chat_title
                 }
                 await update.message.reply_text(
-                    f"🎮 **Selected Group:** `{chat_title}`\n\n"
-                    "Select Game Mode:\n"
-                    "1. `/new4` (4-Letter Words)\n"
-                    "2. `/new5` (5-Letter Words)\n\n"
-                    "👉 *Send `4` or `5`:*",
+                    f"⚡ **Selected Group:** `{chat_title}`\n\n"
+                    "Select Speed Interval:\n"
+                    "1. `0-1` sec (Ultra Fast)\n"
+                    "2. `0-2` sec (Super Fast)\n"
+                    "3. `0-3` sec (Balanced)\n"
+                    "4. `0-5` sec (Safe)\n\n"
+                    "👉 *Send `1`, `2`, `3`, or `4`:*",
                     parse_mode='Markdown'
                 )
         except ValueError:
             await update.message.reply_text("⚠️ Kripya valid number send karein.")
 
-    elif step == "selecting_mode":
+    elif step == "selecting_autoplay_speed":
         chat_id = state.get("chat_id")
         chat_title = state.get("chat_title")
-        val = text.strip()
-        if val in ["4", "new4", "1"]:
-            mode = "new4"
-        elif val in ["5", "new5", "2"]:
-            mode = "new5"
-        else:
-            await update.message.reply_text("⚠️ Invalid choice! Send `4` or `5`.")
-            return
-
-        db.set_chat_enabled(chat_id, chat_title, mode, 1)
-        user_states.pop(user_id, None)
-
-        await update.message.reply_text(
-            f"✅ **Auto-Play Enabled Successfully!** 🎉\n\n"
-            f"• **Group:** `{chat_title}`\n"
-            f"• **Game Mode:** `/{mode}`",
-            parse_mode='Markdown'
-        )
-
-        if userbot and userbot.is_connected:
-            ensure_chat_game_loop(userbot, chat_id)
-            try:
-                await userbot.send_message(chat_id, "/end")
-                await asyncio.sleep(1.0)
-                await userbot.send_message(chat_id, f"/{mode}")
-                logger.info(f"🚀 Started game `/{mode}` in chat {chat_title} ({chat_id})")
-            except Exception as e:
-                logger.error(f"Failed to start game in {chat_id}: {e}")
-
-    elif step == "selecting_speed_chat":
-        try:
-            choice = int(text)
-            groups = state.get("groups", [])
-            if choice < 1 or choice > len(groups):
-                await update.message.reply_text("⚠️ Invalid number! Kripya list mein diya gaya sahi number send karein.")
-                return
-            selected_group = groups[choice - 1]
-            chat_id = selected_group["id"]
-            chat_title = selected_group["title"]
-
-            user_states[user_id] = {
-                "step": "selecting_speed_mode",
-                "chat_id": chat_id,
-                "chat_title": chat_title
-            }
-            await update.message.reply_text(
-                f"⚡ **Selected Group:** `{chat_title}`\n\n"
-                "Select Speed Interval:\n"
-                "1. `0-1` sec (Ultra Fast)\n"
-                "2. `0-2` sec (Super Fast)\n"
-                "3. `0-3` sec (Balanced)\n"
-                "4. `0-5` sec (Safe)\n\n"
-                "👉 *Send `1`, `2`, `3`, or `4`:*",
-                parse_mode='Markdown'
-            )
-        except ValueError:
-            await update.message.reply_text("⚠️ Kripya valid number send karein.")
-
-    elif step == "selecting_speed_mode":
-        chat_id = state.get("chat_id")
-        chat_title = state.get("chat_title")
-        if not chat_id:
-            user_states.pop(user_id, None)
-            await update.message.reply_text("⚠️ Session expired. Kripya `/speed` command dobara use karein.")
-            return
-
         val = text.strip().lower()
         if val in ["1", "0-1", "fast"]:
             spd = "0-1"
@@ -1201,14 +1091,55 @@ async def handle_private_states(update: Update, context: ContextTypes.DEFAULT_TY
             spd = "0-3"
 
         db.set_chat_speed(chat_id, spd, chat_title)
+
+        user_states[user_id] = {
+            "step": "selecting_autoplay_mode",
+            "chat_id": chat_id,
+            "chat_title": chat_title,
+            "speed_mode": spd
+        }
+        await update.message.reply_text(
+            f"⚡ **Speed Set:** `{spd}s`\n\n"
+            "Select Game Mode (Word Length):\n"
+            "1. `/new4` (4-Letter Words)\n"
+            "2. `/new5` (5-Letter Words)\n\n"
+            "👉 *Send `4` or `5`:*",
+            parse_mode='Markdown'
+        )
+
+    elif step == "selecting_autoplay_mode":
+        chat_id = state.get("chat_id")
+        chat_title = state.get("chat_title")
+        spd = state.get("speed_mode", "0-3")
+        val = text.strip()
+        if val in ["4", "new4", "1"]:
+            mode = "new4"
+        elif val in ["5", "new5", "2"]:
+            mode = "new5"
+        else:
+            mode = "new4"
+
+        db.set_chat_speed(chat_id, spd, chat_title)
+        db.set_chat_enabled(chat_id, chat_title, mode, 1)
         user_states.pop(user_id, None)
 
         await update.message.reply_text(
-            f"✅ **Speed Interval Set Successfully!** ⚡\n\n"
+            f"✅ **Auto-Play Enabled Successfully!** 🎉\n\n"
             f"• **Group:** `{chat_title}`\n"
-            f"• **Speed:** `{spd}s`",
+            f"• **Speed:** `{spd}s`\n"
+            f"• **Game Mode:** `/{mode}`",
             parse_mode='Markdown'
         )
+
+        if userbot and userbot.is_connected:
+            ensure_chat_game_loop(userbot, chat_id)
+            try:
+                await userbot.send_message(chat_id, "/end")
+                await asyncio.sleep(1.0)
+                await userbot.send_message(chat_id, f"/{mode}")
+                logger.info(f"🚀 Started game `/{mode}` in chat {chat_title} ({chat_id}) with speed {spd}s")
+            except Exception as e:
+                logger.error(f"Failed to start game in {chat_id}: {e}")
 
     elif step == "waiting_getst_phone":
         phone = text
@@ -1333,7 +1264,6 @@ async def main():
         telegram_app.add_handler(CommandHandler("addsession", cmd_addsession))
         telegram_app.add_handler(CommandHandler("autoplay", cmd_autoplay))
         telegram_app.add_handler(CommandHandler("mode", cmd_mode))
-        telegram_app.add_handler(CommandHandler("speed", cmd_speed))
         telegram_app.add_handler(CommandHandler("chats", cmd_chats))
         telegram_app.add_handler(CommandHandler("groups", cmd_chats))
         telegram_app.add_handler(CommandHandler("stats", cmd_stats))
