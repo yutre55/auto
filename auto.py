@@ -883,8 +883,16 @@ async def run_game_loop_for_chat(client: Client, chat_id: int):
             now = time.time()
             text_lower = (wordseek_msg.text or wordseek_msg.caption or "").lower() if wordseek_msg else ""
 
-            # 1. Reset if game already in progress / stuck
-            if "already a game" in text_lower or "use /end" in text_lower or "end the current game" in text_lower:
+            # Check if current latest message from WordSeekBot is explicitly an ACTIVE GAME message
+            is_active_game_msg = bool(wordseek_msg) and (
+                any(kw in text_lower for kw in [
+                    "game started!", "4-letter mode", "5-letter mode", "guesses",
+                    "/30", "tries", "🟩", "🟨", "⬛", "🔴", "🟢"
+                ]) or bool(re.search(r"\b\d{1,2}/30\b", text_lower))
+            )
+
+            # 1. Reset if game already in progress / stuck (ONLY if not active game)
+            if not is_active_game_msg and ("already a game" in text_lower or "use /end" in text_lower or "end the current game" in text_lower):
                 if now - last_action_time > 3.0:
                     logger.info(f"⚠️ Resetting game in chat {chat_id}...")
                     used_words_per_chat[chat_id] = set()
@@ -893,11 +901,10 @@ async def run_game_loop_for_chat(client: Client, chat_id: int):
                     await client.send_message(chat_id, f"/{game_mode}")
                     last_action_time = time.time()
 
-            # 2. Restart on completion / win / game over / game ended / the word was
-            elif any(kw in text_lower for kw in [
+            # 2. Restart on completion / win / game over / game ended / the word was (ONLY if not active game)
+            elif not is_active_game_msg and any(kw in text_lower for kw in [
                 "congratulations", "congrats!", "guessed it correctly", "correct word:",
-                "completed", "game over", "won!", "game ended", "start a new game",
-                "the word was", "leaderboard"
+                "completed", "game over", "won!", "game ended", "the word was", "leaderboard"
             ]):
                 if now - last_action_time > 3.0:
                     db.increment_stats(chat_id, solved_word=True, completed_game=True)
@@ -907,7 +914,7 @@ async def run_game_loop_for_chat(client: Client, chat_id: int):
                     await client.send_message(chat_id, f"/{game_mode}")
                     last_action_time = time.time()
 
-            # 3. Active game: send continuous word guesses non-stop until game ends
+            # 3. Active game: send continuous word guesses non-stop until game ends!
             else:
                 delay_between = get_speed_delay(speed_mode)
                 if now - last_action_time > delay_between:
