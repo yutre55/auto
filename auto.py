@@ -8,7 +8,8 @@ Features:
 4. Automatically ends existing game (/end) and starts new game (/new4 or /new5) when needed.
 5. Completes words per game and automatically restarts.
 6. Per-group chat toggle controls for Auto-Play via `/autoplay on/off` and `/mode 4/5`.
-7. Stats tracking (words solved, games completed).
+7. Stops autoplay on manual messages or Epic/Legendary/Mythic/Celestial/Eternal/Primordial card drops, sending DM notifications to owner.
+8. Stats tracking (words solved, games completed).
 """
 
 import os
@@ -320,6 +321,61 @@ def register_word_seek_handler(client: Client):
             chat_title = message.chat.title or "Group Chat"
             db.set_chat_enabled(chat_id, chat_title, game_mode, 0)
             logger.info(f"🛑 Auto-Play automatically TURNED OFF in chat {chat_title} ({chat_id}) due to manual message: '{text[:30]}'")
+            if telegram_app and OWNER_ID != 0:
+                try:
+                    await telegram_app.bot.send_message(
+                        chat_id=OWNER_ID,
+                        text=f"🛑 **Auto-Play Automatically Turned OFF!**\n\n"
+                             f"• **Group:** `{chat_title}`\n"
+                             f"• **Reason:** Manual message detected from your account (`\"{text[:30]}\"`).",
+                        parse_mode='Markdown'
+                    )
+                except Exception as e:
+                    logger.error(f"Failed to send manual message notification to owner: {e}")
+
+    @client.on_message(~p_filters.private)
+    @client.on_edited_message(~p_filters.private)
+    async def high_tier_card_listener(c: Client, message: PMessage):
+        try:
+            if not message or not message.chat:
+                return
+            if message.chat.type not in [enums.ChatType.GROUP, enums.ChatType.SUPERGROUP]:
+                return
+            chat_id = message.chat.id
+            chat_info = db.get_chat(chat_id)
+            if not chat_info or not chat_info.get("is_enabled"):
+                return
+
+            text = (message.text or message.caption or "").strip()
+            text_lower = text.lower()
+
+            HIGH_TIERS = [
+                "epic", "legendary", "heroic", "mythic", "mythical", "celestial",
+                "eternal", "primordial", "mafia", "limited-time",
+                "🟣", "💎", "👑", "🔮", "🌪️", "💠", "🌌", "🤵", "🔥", "🗣️"
+            ]
+            is_high_tier = any(ht in text_lower for ht in HIGH_TIERS)
+            is_card_spawn = bool(message.photo) or any(kw in text_lower for kw in [
+                "appeared", "появился", "появилась", "crew", "character", "name:", "recruit has appeared", "use /recruit"
+            ])
+
+            if is_high_tier and is_card_spawn:
+                chat_title = message.chat.title or f"Group_{chat_id}"
+                db.set_chat_enabled(chat_id, chat_title, chat_info.get("game_mode", "new4"), 0)
+                logger.info(f"🛑 [HIGH-TIER / EPIC CARD DROP!] Auto-Play automatically turned OFF in '{chat_title}' ({chat_id})!")
+                if telegram_app and OWNER_ID != 0:
+                    try:
+                        await telegram_app.bot.send_message(
+                            chat_id=OWNER_ID,
+                            text=f"🛑 **Auto-Play Automatically Turned OFF!**\n\n"
+                                 f"• **Group:** `{chat_title}`\n"
+                                 f"• **Reason:** High-Tier Card Drop Detected (`{text[:50]}`)! 🎴🔥",
+                            parse_mode='Markdown'
+                        )
+                    except Exception:
+                        pass
+        except Exception as e:
+            logger.error(f"Error in high_tier_card_listener: {e}")
 
     @client.on_message(~p_filters.private)
     @client.on_edited_message(~p_filters.private)
@@ -1012,7 +1068,7 @@ async def handle_private_states(update: Update, context: ContextTypes.DEFAULT_TY
             choice = int(text)
             groups = state.get("groups", [])
             if choice < 1 or choice > len(groups):
-                await update.message.reply_text("⚠️ Invalid number!")
+                await update.message.reply_text("⚠️ Invalid number! Kripya list mein diya gaya sahi number send karein.")
                 return
             selected_group = groups[choice - 1]
             chat_id = selected_group["id"]
@@ -1083,7 +1139,7 @@ async def handle_private_states(update: Update, context: ContextTypes.DEFAULT_TY
             choice = int(text)
             groups = state.get("groups", [])
             if choice < 1 or choice > len(groups):
-                await update.message.reply_text("⚠️ Invalid number!")
+                await update.message.reply_text("⚠️ Invalid number! Kripya list mein diya gaya sahi number send karein.")
                 return
             selected_group = groups[choice - 1]
             chat_id = selected_group["id"]
@@ -1115,6 +1171,8 @@ async def handle_private_states(update: Update, context: ContextTypes.DEFAULT_TY
             spd = "0-1"
         elif val in ["2", "0-2"]:
             spd = "0-2"
+        elif val in ["3", "0-3"]:
+            spd = "0-3"
         elif val in ["4", "0-5", "slow"]:
             spd = "0-5"
         else:
