@@ -351,10 +351,26 @@ class AutoWordDatabase:
             conn.close()
             return dict(row) if row else None
 
+    def set_chat_speed(self, chat_id: int, speed_mode: str):
+        with self._lock:
+            conn = sqlite3.connect(self.db_path)
+            cursor = conn.cursor()
+            try:
+                cursor.execute("ALTER TABLE auto_chats ADD COLUMN speed_mode TEXT DEFAULT '0-3'")
+            except Exception:
+                pass
+            cursor.execute("UPDATE auto_chats SET speed_mode = ? WHERE chat_id = ?", (speed_mode, chat_id))
+            conn.commit()
+            conn.close()
+
     def set_chat_enabled(self, chat_id: int, chat_title: str, game_mode: str = 'new4', is_enabled: int = 1):
         with self._lock:
             conn = sqlite3.connect(self.db_path)
             cursor = conn.cursor()
+            try:
+                cursor.execute("ALTER TABLE auto_chats ADD COLUMN speed_mode TEXT DEFAULT '0-3'")
+            except Exception:
+                pass
             cursor.execute("""
                 INSERT INTO auto_chats (chat_id, chat_title, game_mode, is_enabled)
                 VALUES (?, ?, ?, ?)
@@ -371,6 +387,10 @@ class AutoWordDatabase:
             conn = sqlite3.connect(self.db_path)
             conn.row_factory = sqlite3.Row
             cursor = conn.cursor()
+            try:
+                cursor.execute("ALTER TABLE auto_chats ADD COLUMN speed_mode TEXT DEFAULT '0-3'")
+            except Exception:
+                pass
             cursor.execute("SELECT * FROM auto_chats WHERE chat_id = ? AND is_enabled = 1", (chat_id,))
             row = cursor.fetchone()
             conn.close()
@@ -832,6 +852,14 @@ async def process_word_seek_response(client: Client, chat_id: int, text: str):
         except Exception as e:
             logger.error(f"Failed to send word guess in {chat_id}: {e}")
 
+def get_speed_delay(speed_mode: str = "0-3") -> float:
+    if speed_mode == "0-1":
+        return random.uniform(0.1, 1.0)
+    elif speed_mode == "0-5":
+        return random.uniform(1.0, 5.0)
+    else:  # "0-3" default
+        return random.uniform(0.5, 3.0)
+
 async def run_game_loop_for_chat(client: Client, chat_id: int):
     logger.info(f"🔄 Started active background game loop for chat {chat_id}")
     last_action_time = 0.0
@@ -844,21 +872,37 @@ async def run_game_loop_for_chat(client: Client, chat_id: int):
                 break
 
             game_mode = chat_info.get("game_mode", "new4")
+            speed_mode = chat_info.get("speed_mode", "0-3")
             word_len = 5 if game_mode == "new5" else 4
             word_pool = WORDS_5 if word_len == 5 else WORDS_4
 
-            messages = []
-            async for m in client.get_chat_history(chat_id, limit=2):
-                messages.append(m)
+            # Scan the last 15 messages to find WordSeekBot's actual latest message (bypassing user chat spam)
+            wordseek_msg = None
+            async for m in client.get_chat_history(chat_id, limit=15):
+                sender = m.from_user or m.sender_chat
+                s_id = sender.id if sender else 0
+                s_uname = (getattr(sender, "username", "") or "").lower()
+                s_name = (getattr(sender, "first_name", "") or getattr(sender, "title", "") or "").lower()
+                m_text = (m.text or m.caption or "").lower()
+
+                is_bot_msg = (
+                    s_id == 539373722
+                    or "wordseek" in s_uname
+                    or "wordseek" in s_name
+                    or any(k in m_text for k in [
+                        "4-letter mode", "5-letter mode", "guesses", "game started!",
+                        "already a game", "guessed it correctly", "correct word:",
+                        "game over", "congratulations", "the word was", "completed"
+                    ])
+                )
+                if is_bot_msg:
+                    wordseek_msg = m
+                    break
 
             now = time.time()
-            text_lower = ""
-            if messages:
-                last_m = messages[0]
-                text = last_m.text or last_m.caption or ""
-                text_lower = text.lower()
+            text_lower = (wordseek_msg.text or wordseek_msg.caption or "").lower() if wordseek_msg else ""
 
-            # 1. Reset if game already in progress
+            # 1. Reset if game already in progress / stuck
             if "already a game" in text_lower or "use /end" in text_lower or "end the current game" in text_lower:
                 if now - last_action_time > 3.0:
                     logger.info(f"⚠️ Resetting game in chat {chat_id}...")
@@ -869,7 +913,11 @@ async def run_game_loop_for_chat(client: Client, chat_id: int):
                     last_action_time = time.time()
 
             # 2. Restart on completion / win / game over / game ended / the word was
-            elif any(kw in text_lower for kw in ["congratulations", "completed", "game over", "won!", "game ended", "start a new game", "the word was"]):
+            elif any(kw in text_lower for kw in [
+                "congratulations", "congrats!", "guessed it correctly", "correct word:",
+                "completed", "game over", "won!", "game ended", "start a new game",
+                "the word was", "leaderboard"
+            ]):
                 if now - last_action_time > 3.0:
                     db.increment_stats(chat_id, solved_word=True, completed_game=True)
                     logger.info(f"🏆 Game ended in {chat_id}! Resetting used words and restarting /{game_mode}...")
@@ -878,9 +926,9 @@ async def run_game_loop_for_chat(client: Client, chat_id: int):
                     await client.send_message(chat_id, f"/{game_mode}")
                     last_action_time = time.time()
 
-            # 3. Continuous guessing loop: send a fresh unique 4/5-letter word every 0-3s random timing non-stop!
-            else:
-                delay_between = random.uniform(1.0, 3.0)
+            # 3. Active game: send word guess ONLY if WordSeekBot is active
+            elif wordseek_msg and any(kw in text_lower for kw in ["game started!", "guesses", "/30", "tries", "mode"]):
+                delay_between = get_speed_delay(speed_mode)
                 if now - last_action_time > delay_between:
                     if chat_id not in used_words_per_chat:
                         used_words_per_chat[chat_id] = set()
@@ -896,12 +944,12 @@ async def run_game_loop_for_chat(client: Client, chat_id: int):
 
                     await client.send_message(chat_id, guess_word)
                     last_action_time = time.time()
-                    logger.info(f"🎮 Continuous loop sent word guess '{guess_word}' to chat {chat_id} (delay: {delay_between:.1f}s, used: {len(used_set)})")
+                    logger.info(f"🎮 Sent word guess '{guess_word}' to chat {chat_id} (speed: {speed_mode}, delay: {delay_between:.2f}s, used: {len(used_set)})")
 
         except Exception as e:
             logger.error(f"Error in game loop for chat {chat_id}: {e}")
 
-        await asyncio.sleep(random.uniform(0.5, 3.0))
+        await asyncio.sleep(0.3)
 
 async def watchdog_supervisor():
     logger.info("🛡️ Self-healing watchdog supervisor started (checking every 5s)...")
@@ -1019,6 +1067,7 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "• `/addt <bot>` - Set target recruit bot username (e.g. `@Lookism_rec_bot`).\n"
         "• `/autoplay` - Interactive wizard to enable/disable Auto-Play word game in GCs.\n"
         "• `/autoplay off` - Turn off Auto-Play in active groups.\n"
+        "• `/speed` - Interactive wizard to customize word guess interval speed (`0-1s`, `0-3s`, `0-5s`).\n"
         "• `/mode 4` / `/mode 5` - Set WordSeek game mode (4 or 5-letter words).\n"
         "• `/chats` or `/groups` - View all group chats your userbot is joined in.\n"
         "• `/dbdwn` - Download current `lookism_cards_db.json` database file.\n"
@@ -1402,6 +1451,50 @@ async def cmd_mode(update: Update, context: ContextTypes.DEFAULT_TYPE):
     db.set_chat_enabled(chat_id, chat_title, mode, enabled)
     await update.message.reply_text(f"✅ WordSeekBot Game Mode set to `/{mode}` (`{val}-letter words`)!", parse_mode='Markdown')
 
+async def cmd_speed(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.effective_user
+    if OWNER_ID != 0 and user.id != OWNER_ID:
+        return
+    if update.message.chat.type != 'private':
+        await update.message.reply_text("⚠️ Kripya `/speed` command bot ke **Private Chat** mein use karein.")
+        return
+
+    if not userbot or not userbot.is_connected:
+        await update.message.reply_text("🔴 Userbot connected nahi hai! Pehle account link karein using `/addacc` ya `/addsession`.")
+        return
+
+    status_msg = await update.message.reply_text("🔄 Fetching joined group chats for Speed Wizard...")
+    groups = []
+    try:
+        async for dialog in userbot.get_dialogs():
+            if dialog.chat.type in [enums.ChatType.GROUP, enums.ChatType.SUPERGROUP]:
+                c_info = db.get_chat(dialog.chat.id)
+                spd = c_info.get("speed_mode", "0-3") if c_info else "0-3"
+                is_on = bool(c_info and c_info.get("is_enabled"))
+                groups.append({
+                    "id": dialog.chat.id,
+                    "title": dialog.chat.title,
+                    "is_on": is_on,
+                    "speed_mode": spd
+                })
+    except Exception as e:
+        await status_msg.edit_text(f"❌ Failed to fetch chats: `{e}`")
+        return
+
+    if not groups:
+        await status_msg.edit_text("⚠️ Userbot kisi bhi Group Chat mein joined nahi hai!")
+        return
+
+    user_states[user.id] = {"step": "selecting_speed_chat", "groups": groups}
+
+    lines = [f"⚡ **WordSeek Auto-Play Speed Wizard Dashboard:**\n"]
+    for idx, g in enumerate(groups, 1):
+        status_text = f"🟢 ON ({g['speed_mode']}s)" if g["is_on"] else f"🔴 OFF ({g['speed_mode']}s)"
+        lines.append(f"{idx}. **{escape_html(g['title'])}** - `{status_text}`")
+    lines.append("\n👉 *Kripya speed change karne ke liye Group ka **Number** send karein (e.g. `1`):*")
+
+    await status_msg.edit_text("\n".join(lines), parse_mode='Markdown')
+
 async def cmd_stats(update: Update, context: ContextTypes.DEFAULT_TYPE):
     stats = db.get_stats()
     text = (
@@ -1651,6 +1744,56 @@ async def handle_private_states(update: Update, context: ContextTypes.DEFAULT_TY
                 logger.info(f"🚀 Auto-started game `/{mode}` in chat {chat_title} ({chat_id})")
             except Exception as e:
                 logger.error(f"Failed to auto-start game in {chat_id}: {e}")
+
+    elif step == "selecting_speed_chat":
+        try:
+            choice = int(text)
+            groups = state.get("groups", [])
+            if choice < 1 or choice > len(groups):
+                await update.message.reply_text("⚠️ Invalid number! Kripya list mein diya gaya sahi number send karein.")
+                return
+            selected_group = groups[choice - 1]
+            chat_id = selected_group["id"]
+            chat_title = selected_group["title"]
+
+            user_states[user_id] = {
+                "step": "selecting_speed_mode",
+                "chat_id": chat_id,
+                "chat_title": chat_title
+            }
+            await update.message.reply_text(
+                f"⚡ **Selected Group:** `{chat_title}`\n\n"
+                "Kripya WordSeek Auto-Play Speed Interval select karein:\n"
+                "1. `0-1` sec (Ultra Fast ⚡ - Random 0.1s to 1.0s delay)\n"
+                "2. `0-3` sec (Balanced / Medium ⚖️ - Random 0.5s to 3.0s delay)\n"
+                "3. `0-5` sec (Safe / Human 🛡️ - Random 1.0s to 5.0s delay)\n\n"
+                "👉 *Number send karein (`1`, `2`, ya `3`):*",
+                parse_mode='Markdown'
+            )
+        except ValueError:
+            await update.message.reply_text("⚠️ Kripya valid number send karein (e.g. `1`, `2`, etc.).")
+
+    elif step == "selecting_speed_mode":
+        chat_id = state.get("chat_id")
+        chat_title = state.get("chat_title")
+        val = text.strip().lower()
+        if val in ["1", "0-1", "fast"]:
+            spd = "0-1"
+        elif val in ["3", "0-5", "slow"]:
+            spd = "0-5"
+        else:
+            spd = "0-3"
+
+        db.set_chat_speed(chat_id, spd)
+        user_states.pop(user_id, None)
+
+        await update.message.reply_text(
+            f"✅ **Speed Interval Set Successfully!** ⚡\n\n"
+            f"• **Group:** `{chat_title}`\n"
+            f"• **Speed Interval:** `{spd} seconds`\n\n"
+            f"🚀 *Userbot ab is group mein `{spd}s` random interval ke sath WordSeek guesses bhejega!*",
+            parse_mode='Markdown'
+        )
 
     elif step == "selecting_drecruit_chat":
         try:
@@ -1932,6 +2075,7 @@ async def main():
         telegram_app.add_handler(CommandHandler("addsession", cmd_addsession))
         telegram_app.add_handler(CommandHandler("autoplay", cmd_autoplay))
         telegram_app.add_handler(CommandHandler("mode", cmd_mode))
+        telegram_app.add_handler(CommandHandler("speed", cmd_speed))
         telegram_app.add_handler(CommandHandler("chats", cmd_chats))
         telegram_app.add_handler(CommandHandler("groups", cmd_chats))
         telegram_app.add_handler(CommandHandler("stats", cmd_stats))
