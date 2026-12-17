@@ -423,21 +423,28 @@ db = AutoWordDatabase(DB_PATH)
 
 LOOKISM_DB_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lookism_cards_db.json")
 
-def load_lookism_cards_db() -> Dict[str, str]:
-    mapping = {}
+def load_lookism_cards_file() -> dict:
     if os.path.exists(LOOKISM_DB_FILE):
         try:
             with open(LOOKISM_DB_FILE, "r", encoding="utf-8") as f:
                 data = json.load(f)
-                for c_name, c_info in data.items():
-                    if isinstance(c_info, dict) and c_info.get("file_unique_id"):
-                        mapping[c_info["file_unique_id"]] = c_info.get("name") or c_name
-                logger.info(f"📚 Loaded {len(mapping)} card photo hashes from lookism_cards_db.json into auto.py!")
+                logger.info(f"📚 Loaded {len(data)} cards from lookism_cards_db.json!")
+                return data
         except Exception as e:
             logger.error(f"Error loading lookism_cards_db.json: {e}")
+    return {}
+
+lookism_cards_db: dict = load_lookism_cards_file()
+
+def build_photo_hash_map(cards_db: dict) -> Dict[str, str]:
+    mapping = {}
+    for c_name, c_info in cards_db.items():
+        if isinstance(c_info, dict) and c_info.get("file_unique_id"):
+            mapping[c_info["file_unique_id"]] = c_info.get("name") or c_name
     return mapping
 
-lookism_unique_id_map: Dict[str, str] = load_lookism_cards_db()
+lookism_unique_id_map: Dict[str, str] = build_photo_hash_map(lookism_cards_db)
+lookism_hash_index: Dict[str, str] = lookism_unique_id_map
 
 userbot: Optional[Client] = None
 telegram_app: Optional[Application] = None
@@ -1118,7 +1125,7 @@ async def cmd_dbdwn(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("⚠️ Database file `lookism_cards_db.json` not found on disk!")
         return
     try:
-        db_data = load_lookism_cards_db()
+        db_data = load_lookism_cards_file()
         total = len(db_data)
         names = [c_info.get("name", k) for k, c_info in db_data.items()]
         names_preview = ", ".join(names[:35]) if names else "None"
@@ -1140,7 +1147,7 @@ async def cmd_dbdwn(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(f"❌ Failed to send database file: `{e}`")
 
 async def cmd_dbup(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    global lookism_cards_db, lookism_hash_index
+    global lookism_cards_db, lookism_unique_id_map, lookism_hash_index
     user = update.effective_user
     if OWNER_ID != 0 and user.id != OWNER_ID:
         await update.message.reply_text("🚫 Access Denied!")
@@ -1161,17 +1168,14 @@ async def cmd_dbup(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await file.download_to_drive(LOOKISM_DB_FILE)
 
         # Reload DB and re-index in memory instantly
-        lookism_cards_db = load_lookism_cards_db()
-        lookism_hash_index.clear()
-        for c_name, c_info in lookism_cards_db.items():
-            f_id = c_info.get("file_unique_id")
-            if f_id:
-                lookism_hash_index[f_id] = clean_card_name(c_info.get("name", c_name))
+        lookism_cards_db = load_lookism_cards_file()
+        lookism_unique_id_map = build_photo_hash_map(lookism_cards_db)
+        lookism_hash_index = lookism_unique_id_map
 
         await status_msg.edit_text(
             f"✅ **Database Updated Successfully!** 🎉\n\n"
             f"• **Total Cards Loaded:** `{len(lookism_cards_db)}`\n"
-            f"• **Indexed Photo Hashes:** `{len(lookism_hash_index)}`\n\n"
+            f"• **Indexed Photo Hashes:** `{len(lookism_unique_id_map)}`\n\n"
             "⚡ *Bot ne naya database live memory mein load kar liya hai!*",
             parse_mode='Markdown'
         )
