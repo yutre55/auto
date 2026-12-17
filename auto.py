@@ -797,8 +797,9 @@ async def process_word_seek_response(client: Client, chat_id: int, text: str):
 
     text_lower = text.lower()
     game_mode = chat_info.get("game_mode", "new4")
-    word_len = 5 if game_mode == "new5" else 4
-    word_pool = WORDS_5 if word_len == 5 else WORDS_4
+
+    # Ensure background continuous game loop is running for this chat
+    ensure_chat_game_loop(client, chat_id)
 
     # 1. Handle "game already in progress" -> Send /end then start fresh game
     if "already a game" in text_lower or "use /end" in text_lower or "end the current game" in text_lower:
@@ -806,7 +807,7 @@ async def process_word_seek_response(client: Client, chat_id: int, text: str):
         used_words_per_chat[chat_id] = set()
         try:
             await client.send_message(chat_id, "/end")
-            await asyncio.sleep(1.5)
+            await asyncio.sleep(1.2)
             await client.send_message(chat_id, f"/{game_mode}")
             logger.info(f"🔄 Reset and sent `/{game_mode}` to chat {chat_id}")
         except Exception as e:
@@ -823,38 +824,18 @@ async def process_word_seek_response(client: Client, chat_id: int, text: str):
         logger.info(f"🏆 Game ended in {chat_id}! Resetting used words and restarting /{game_mode}...")
         used_words_per_chat[chat_id] = set()
         try:
-            await asyncio.sleep(1.5)
+            await asyncio.sleep(1.2)
             await client.send_message(chat_id, f"/{game_mode}")
             logger.info(f"🔄 Auto-restarted `/{game_mode}` in chat {chat_id}")
         except Exception as e:
             logger.error(f"Failed to start new game in {chat_id}: {e}")
         return
 
-    # 3. Active game guess ONLY if WordSeekBot has explicitly started a game and is waiting for guesses
-    if any(kw in text_lower for kw in ["game started!", "guesses", "/30", "tries", "_"]):
-        if chat_id not in used_words_per_chat:
-            used_words_per_chat[chat_id] = set()
-
-        used_set = used_words_per_chat[chat_id]
-        available_words = [w for w in word_pool if w.capitalize() not in used_set]
-        if not available_words:
-            used_set.clear()
-            available_words = list(word_pool)
-
-        guess_word = random.choice(available_words).capitalize()
-        used_set.add(guess_word)
-
-        delay = random.uniform(0.6, 1.2)
-        await asyncio.sleep(delay)
-        try:
-            await client.send_message(chat_id, guess_word)
-            logger.info(f"🎮 Sent fresh word guess '{guess_word}' to WordSeekBot in chat {chat_id} (used: {len(used_set)})")
-        except Exception as e:
-            logger.error(f"Failed to send word guess in {chat_id}: {e}")
-
 def get_speed_delay(speed_mode: str = "0-3") -> float:
     if speed_mode == "0-1":
         return random.uniform(0.1, 1.0)
+    elif speed_mode == "0-2":
+        return random.uniform(0.2, 2.0)
     elif speed_mode == "0-5":
         return random.uniform(1.0, 5.0)
     else:  # "0-3" default
@@ -926,8 +907,8 @@ async def run_game_loop_for_chat(client: Client, chat_id: int):
                     await client.send_message(chat_id, f"/{game_mode}")
                     last_action_time = time.time()
 
-            # 3. Active game: send word guess ONLY if WordSeekBot is active
-            elif wordseek_msg and any(kw in text_lower for kw in ["game started!", "guesses", "/30", "tries", "mode"]):
+            # 3. Active game: send continuous word guesses non-stop until game ends
+            else:
                 delay_between = get_speed_delay(speed_mode)
                 if now - last_action_time > delay_between:
                     if chat_id not in used_words_per_chat:
@@ -942,14 +923,17 @@ async def run_game_loop_for_chat(client: Client, chat_id: int):
                     guess_word = random.choice(available_words).capitalize()
                     used_set.add(guess_word)
 
-                    await client.send_message(chat_id, guess_word)
-                    last_action_time = time.time()
-                    logger.info(f"🎮 Sent word guess '{guess_word}' to chat {chat_id} (speed: {speed_mode}, delay: {delay_between:.2f}s, used: {len(used_set)})")
+                    try:
+                        await client.send_message(chat_id, guess_word)
+                        last_action_time = time.time()
+                        logger.info(f"🎮 Continuous loop sent word guess '{guess_word}' to chat {chat_id} (speed: {speed_mode}, delay: {delay_between:.2f}s, used: {len(used_set)})")
+                    except Exception as e:
+                        logger.error(f"Error sending guess word in {chat_id}: {e}")
 
         except Exception as e:
             logger.error(f"Error in game loop for chat {chat_id}: {e}")
 
-        await asyncio.sleep(0.3)
+        await asyncio.sleep(0.1)
 
 async def watchdog_supervisor():
     logger.info("🛡️ Self-healing watchdog supervisor started (checking every 5s)...")
@@ -1765,9 +1749,10 @@ async def handle_private_states(update: Update, context: ContextTypes.DEFAULT_TY
                 f"⚡ **Selected Group:** `{chat_title}`\n\n"
                 "Kripya WordSeek Auto-Play Speed Interval select karein:\n"
                 "1. `0-1` sec (Ultra Fast ⚡ - Random 0.1s to 1.0s delay)\n"
-                "2. `0-3` sec (Balanced / Medium ⚖️ - Random 0.5s to 3.0s delay)\n"
-                "3. `0-5` sec (Safe / Human 🛡️ - Random 1.0s to 5.0s delay)\n\n"
-                "👉 *Number send karein (`1`, `2`, ya `3`):*",
+                "2. `0-2` sec (Super Fast 🚀 - Random 0.2s to 2.0s delay)\n"
+                "3. `0-3` sec (Balanced / Medium ⚖️ - Random 0.5s to 3.0s delay)\n"
+                "4. `0-5` sec (Safe / Human 🛡️ - Random 1.0s to 5.0s delay)\n\n"
+                "👉 *Number send karein (`1`, `2`, `3`, ya `4`):*",
                 parse_mode='Markdown'
             )
         except ValueError:
@@ -1779,7 +1764,9 @@ async def handle_private_states(update: Update, context: ContextTypes.DEFAULT_TY
         val = text.strip().lower()
         if val in ["1", "0-1", "fast"]:
             spd = "0-1"
-        elif val in ["3", "0-5", "slow"]:
+        elif val in ["2", "0-2"]:
+            spd = "0-2"
+        elif val in ["4", "0-5", "slow"]:
             spd = "0-5"
         else:
             spd = "0-3"
