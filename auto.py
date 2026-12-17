@@ -9,7 +9,8 @@ Features:
 5. Completes words per game and automatically restarts.
 6. Per-group chat toggle controls for Auto-Play via `/autoplay on/off` and `/mode 4/5`.
 7. Stops autoplay on manual messages or Epic/Legendary/Mythic/Celestial/Eternal/Primordial card drops, sending DM notifications to owner.
-8. Stats tracking (words solved, games completed).
+8. Speed wizard instantly updates speed in the selected group.
+9. Stats tracking (words solved, games completed).
 """
 
 import os
@@ -190,7 +191,7 @@ class AutoWordDatabase:
                     chat_title TEXT,
                     game_mode TEXT DEFAULT 'new4',
                     speed_mode TEXT DEFAULT '0-3',
-                    is_enabled INTEGER DEFAULT 1,
+                    is_enabled INTEGER DEFAULT 0,
                     words_solved INTEGER DEFAULT 0,
                     games_completed INTEGER DEFAULT 0
                 )
@@ -232,11 +233,17 @@ class AutoWordDatabase:
             conn.close()
             return dict(row) if row else None
 
-    def set_chat_speed(self, chat_id: int, speed_mode: str):
+    def set_chat_speed(self, chat_id: int, speed_mode: str, chat_title: str = ""):
         with self._lock:
             conn = sqlite3.connect(self.db_path)
             cursor = conn.cursor()
-            cursor.execute("UPDATE auto_chats SET speed_mode = ? WHERE chat_id = ?", (speed_mode, chat_id))
+            cursor.execute("""
+                INSERT INTO auto_chats (chat_id, chat_title, speed_mode)
+                VALUES (?, ?, ?)
+                ON CONFLICT(chat_id) DO UPDATE SET
+                    speed_mode = excluded.speed_mode,
+                    chat_title = COALESCE(NULLIF(excluded.chat_title, ''), auto_chats.chat_title)
+            """, (chat_id, chat_title, speed_mode))
             conn.commit()
             conn.close()
 
@@ -261,6 +268,16 @@ class AutoWordDatabase:
             conn.row_factory = sqlite3.Row
             cursor = conn.cursor()
             cursor.execute("SELECT * FROM auto_chats WHERE chat_id = ? AND is_enabled = 1", (chat_id,))
+            row = cursor.fetchone()
+            conn.close()
+            return dict(row) if row else None
+
+    def get_chat_raw(self, chat_id: int) -> Optional[Dict]:
+        with self._lock:
+            conn = sqlite3.connect(self.db_path)
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM auto_chats WHERE chat_id = ?", (chat_id,))
             row = cursor.fetchone()
             conn.close()
             return dict(row) if row else None
@@ -805,7 +822,7 @@ async def cmd_autoplay(update: Update, context: ContextTypes.DEFAULT_TYPE):
     try:
         async for dialog in userbot.get_dialogs():
             if dialog.chat.type in [enums.ChatType.GROUP, enums.ChatType.SUPERGROUP]:
-                chat_info = db.get_chat(dialog.chat.id)
+                chat_info = db.get_chat_raw(dialog.chat.id)
                 is_on = bool(chat_info and chat_info.get("is_enabled"))
                 mode = chat_info.get("game_mode", "new4") if chat_info else "new4"
                 groups.append({
@@ -841,7 +858,7 @@ async def cmd_mode(update: Update, context: ContextTypes.DEFAULT_TYPE):
     args = context.args
     val = args[0] if args else "4"
     mode = "new5" if val == "5" else "new4"
-    chat_info = db.get_chat(chat_id)
+    chat_info = db.get_chat_raw(chat_id)
     enabled = chat_info.get("is_enabled", 1) if chat_info else 1
     db.set_chat_enabled(chat_id, chat_title, mode, enabled)
     await update.message.reply_text(f"✅ WordSeekBot Game Mode set to `/{mode}` (`{val}-letter words`)!", parse_mode='Markdown')
@@ -863,7 +880,7 @@ async def cmd_speed(update: Update, context: ContextTypes.DEFAULT_TYPE):
     try:
         async for dialog in userbot.get_dialogs():
             if dialog.chat.type in [enums.ChatType.GROUP, enums.ChatType.SUPERGROUP]:
-                c_info = db.get_chat(dialog.chat.id)
+                c_info = db.get_chat_raw(dialog.chat.id)
                 spd = c_info.get("speed_mode", "0-3") if c_info else "0-3"
                 is_on = bool(c_info and c_info.get("is_enabled"))
                 groups.append({
@@ -1074,7 +1091,7 @@ async def handle_private_states(update: Update, context: ContextTypes.DEFAULT_TY
             chat_id = selected_group["id"]
             chat_title = selected_group["title"]
 
-            chat_info = db.get_chat(chat_id)
+            chat_info = db.get_chat_raw(chat_id)
             is_on = bool(chat_info and chat_info.get("is_enabled"))
 
             if is_on:
@@ -1166,6 +1183,11 @@ async def handle_private_states(update: Update, context: ContextTypes.DEFAULT_TY
     elif step == "selecting_speed_mode":
         chat_id = state.get("chat_id")
         chat_title = state.get("chat_title")
+        if not chat_id:
+            user_states.pop(user_id, None)
+            await update.message.reply_text("⚠️ Session expired. Kripya `/speed` command dobara use karein.")
+            return
+
         val = text.strip().lower()
         if val in ["1", "0-1", "fast"]:
             spd = "0-1"
@@ -1178,7 +1200,7 @@ async def handle_private_states(update: Update, context: ContextTypes.DEFAULT_TY
         else:
             spd = "0-3"
 
-        db.set_chat_speed(chat_id, spd)
+        db.set_chat_speed(chat_id, spd, chat_title)
         user_states.pop(user_id, None)
 
         await update.message.reply_text(
