@@ -842,14 +842,13 @@ def get_speed_delay(speed_mode: str = "0-3") -> float:
         return random.uniform(0.5, 3.0)
 
 async def run_game_loop_for_chat(client: Client, chat_id: int):
-    logger.info(f"🔄 Started active background game loop for chat {chat_id}")
-    last_action_time = 0.0
+    logger.info(f"🔄 Started smooth continuous word loop for chat {chat_id}")
 
     while True:
         try:
             chat_info = db.get_chat(chat_id)
             if not chat_info or not chat_info.get("is_enabled"):
-                logger.info(f"🛑 Stopping active game loop for chat {chat_id} (disabled)")
+                logger.info(f"🛑 Stopping game loop for chat {chat_id} (disabled)")
                 break
 
             game_mode = chat_info.get("game_mode", "new4")
@@ -857,90 +856,50 @@ async def run_game_loop_for_chat(client: Client, chat_id: int):
             word_len = 5 if game_mode == "new5" else 4
             word_pool = WORDS_5 if word_len == 5 else WORDS_4
 
-            # Scan the last 15 messages to find WordSeekBot's actual latest message (bypassing user chat spam)
-            wordseek_msg = None
-            async for m in client.get_chat_history(chat_id, limit=15):
-                sender = m.from_user or m.sender_chat
-                s_id = sender.id if sender else 0
-                s_uname = (getattr(sender, "username", "") or "").lower()
-                s_name = (getattr(sender, "first_name", "") or getattr(sender, "title", "") or "").lower()
-                m_text = (m.text or m.caption or "").lower()
+            if chat_id not in used_words_per_chat:
+                used_words_per_chat[chat_id] = set()
 
-                is_bot_msg = (
-                    s_id == 539373722
-                    or "wordseek" in s_uname
-                    or "wordseek" in s_name
-                    or any(k in m_text for k in [
-                        "4-letter mode", "5-letter mode", "guesses", "game started!",
-                        "already a game", "guessed it correctly", "correct word:",
-                        "game over", "congratulations", "the word was", "completed"
-                    ])
-                )
-                if is_bot_msg:
-                    wordseek_msg = m
-                    break
+            used_set = used_words_per_chat[chat_id]
 
-            now = time.time()
-            text_lower = (wordseek_msg.text or wordseek_msg.caption or "").lower() if wordseek_msg else ""
-
-            # Check if current latest message from WordSeekBot is explicitly an ACTIVE GAME message
-            is_active_game_msg = bool(wordseek_msg) and (
-                any(kw in text_lower for kw in [
-                    "game started!", "4-letter mode", "5-letter mode", "guesses",
-                    "/30", "tries", "🟩", "🟨", "⬛", "🔴", "🟢"
-                ]) or bool(re.search(r"\b\d{1,2}/30\b", text_lower))
-            )
-
-            # 1. Reset if game already in progress / stuck (ONLY if not active game)
-            if not is_active_game_msg and ("already a game" in text_lower or "use /end" in text_lower or "end the current game" in text_lower):
-                if now - last_action_time > 3.0:
-                    logger.info(f"⚠️ Resetting game in chat {chat_id}...")
-                    used_words_per_chat[chat_id] = set()
-                    await client.send_message(chat_id, "/end")
-                    await asyncio.sleep(1.2)
+            # If 30 words are completed in this game, reset & start next game round
+            if len(used_set) >= 30 or len(used_set) >= len(word_pool):
+                db.increment_stats(chat_id, solved_word=True, completed_game=True)
+                logger.info(f"🏆 Completed 30 words in chat {chat_id}! Resetting & starting new `/{game_mode}` game...")
+                used_set.clear()
+                await asyncio.sleep(1.5)
+                try:
                     await client.send_message(chat_id, f"/{game_mode}")
-                    last_action_time = time.time()
+                    logger.info(f"🔄 Sent `/{game_mode}` to start next game in {chat_id}")
+                except Exception as e:
+                    logger.error(f"Error sending restart command in {chat_id}: {e}")
+                await asyncio.sleep(2.0)
+                continue
 
-            # 2. Restart on completion / win / game over / game ended / the word was (ONLY if not active game)
-            elif not is_active_game_msg and any(kw in text_lower for kw in [
-                "congratulations", "congrats!", "guessed it correctly", "correct word:",
-                "completed", "game over", "won!", "game ended", "the word was", "leaderboard"
-            ]):
-                if now - last_action_time > 3.0:
-                    db.increment_stats(chat_id, solved_word=True, completed_game=True)
-                    logger.info(f"🏆 Game ended in {chat_id}! Resetting used words and restarting /{game_mode}...")
-                    used_words_per_chat[chat_id] = set()
-                    await asyncio.sleep(1.2)
-                    await client.send_message(chat_id, f"/{game_mode}")
-                    last_action_time = time.time()
+            available_words = [w for w in word_pool if w.capitalize() not in used_set]
+            if not available_words:
+                used_set.clear()
+                available_words = list(word_pool)
 
-            # 3. Active game: send continuous word guesses non-stop until game ends!
-            else:
-                delay_between = get_speed_delay(speed_mode)
-                if now - last_action_time > delay_between:
-                    if chat_id not in used_words_per_chat:
-                        used_words_per_chat[chat_id] = set()
+            guess_word = random.choice(available_words).capitalize()
+            used_set.add(guess_word)
 
-                    used_set = used_words_per_chat[chat_id]
-                    available_words = [w for w in word_pool if w.capitalize() not in used_set]
-                    if not available_words:
-                        used_set.clear()
-                        available_words = list(word_pool)
+            try:
+                await client.send_message(chat_id, guess_word)
+                logger.info(f"🎮 [Word {len(used_set)}/30] Sent '{guess_word}' to chat {chat_id} (speed: {speed_mode})")
+            except Exception as e:
+                logger.error(f"Error sending guess word to chat {chat_id}: {e}")
+                if "FLOOD_WAIT" in str(e).upper():
+                    await asyncio.sleep(5.0)
 
-                    guess_word = random.choice(available_words).capitalize()
-                    used_set.add(guess_word)
+            # Wait for user-configured speed delay before sending the next word
+            delay = get_speed_delay(speed_mode)
+            await asyncio.sleep(delay)
 
-                    try:
-                        await client.send_message(chat_id, guess_word)
-                        last_action_time = time.time()
-                        logger.info(f"🎮 Continuous loop sent word guess '{guess_word}' to chat {chat_id} (speed: {speed_mode}, delay: {delay_between:.2f}s, used: {len(used_set)})")
-                    except Exception as e:
-                        logger.error(f"Error sending guess word in {chat_id}: {e}")
-
+        except asyncio.CancelledError:
+            break
         except Exception as e:
             logger.error(f"Error in game loop for chat {chat_id}: {e}")
-
-        await asyncio.sleep(0.1)
+            await asyncio.sleep(1.5)
 
 async def watchdog_supervisor():
     logger.info("🛡️ Self-healing watchdog supervisor started (checking every 5s)...")
